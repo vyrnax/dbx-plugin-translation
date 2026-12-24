@@ -55,7 +55,7 @@
   var MAX_UPSTREAM_BYTES = 1500 * 1000;
 
   /* ============ 版本号（打包脚本会校验它与 manifest.version 一致）============ */
-  var UI_VERSION = "0.2.5";
+  var UI_VERSION = "0.2.6";
 
   /* ============ 诊断日志 ============
    * 安装后白屏 / 存不上时，这份报告是唯一的排查证据。
@@ -246,6 +246,32 @@
 
   var api = null;
   var apiReady = false;
+
+  // bridge 统一取宿主桥接句柄。
+  //
+  // 为什么要这个函数（首帧白屏的真正根因）：
+  //   下面的 api 变量要等到 S.init() 里的 waitBridge() 才被赋值，
+  //   而 boot() 的第一步在 S.init() 【之前】就要读主题与语言。
+  //   直接读 api 会得到 null → 返回兜底 light/en → 深色宿主被刷成浅色，
+  //   要等到 S.init() 链尾（含侧车 ping，实测 427ms）才纠正。
+  //   宿主注入 window.dbxPlugin 是同步的，所以这里优先读它，
+  //   让 boot() 第一步就能拿到真实主题，不必等整条初始化链跑完。
+  function bridge() {
+    if (api) { return api; }
+    try {
+      if (window.dbxPlugin && typeof window.dbxPlugin === "object") { return window.dbxPlugin; }
+    } catch (e) { /* 忽略 */ }
+    return null;
+  }
+
+  // envConfirmed 判断宿主是否已经把真实环境写进桥接闭包。
+  // 依据：SDK bootstrap 里 theme 变量在 init 消息到达前是 undefined，
+  // 收到 init 才赋值 —— 所以 theme 非空就是「宿主已确认」的可靠信号，
+  // 比等 apiReady 更早，也更贴合 boot() 第一步的时机。
+  function envConfirmed(a) {
+    if (apiReady) { return true; }
+    try { return !!(a && a.theme); } catch (e) { return false; }
+  }
 
   // waitBridge 轮询等待 window.dbxPlugin 注入。
   //
@@ -733,6 +759,14 @@
       copy.diag = diagLines();
       return copy;
     },
+    // isEnvConfirmed 表示宿主是否已经把真实环境写进桥接闭包。
+    //
+    // 为什么需要它：dbxPlugin.ready 只在宿主发出 init 消息时才 resolve
+    // （见 SDK bootstrap 的 resolveReady 调用点），所以 apiReady === true
+    // 等价于「locale/theme 已经是宿主的真值」。在此之前读到的都是兜底值
+    // （light / zh-CN），拿它去标记主题就会把深色宿主钉成浅色 ——
+    // 这正是「第一次进入插件白屏一下」的直接原因。
+    isEnvConfirmed: function () { return envConfirmed(bridge()); },
     isPersistent: function () { return status.persistent === true; },
     isSidecarAlive: function () { return status.sidecarAvailable === true; },
 
@@ -839,7 +873,15 @@
     // themeObject 返回完整主题负载 { appearance, tokens, editor }，
     // 供 app.js 的 applyTheme 把宿主的颜色/字体/圆角 token 应用到文档根元素。
     themeObject: function () { return readThemeObject(); },
-    locale: function () { try { return (api && api.locale) || "zh-CN"; } catch (e) { return "zh-CN"; } },
+    locale: function () {
+      try {
+        var a = bridge();
+        // 宿主还没确认（init 未到）时，locale 可能是桥接闭包的英文默认值，
+        // 拿它刷新会把静态中文界面刷成英文再翻回来 —— 与白屏同源的一次闪烁。
+        if (!envConfirmed(a)) { return "zh-CN"; }
+        return (a && a.locale) || "zh-CN";
+      } catch (e) { return "zh-CN"; }
+    },
     // engineIcon 返回可直接 appendChild 的节点；iconDataUrl 供需要裸 URL 的场景使用
     engineIcon: engineIcon,
     iconDataUrl: iconDataUrl,
@@ -909,8 +951,9 @@
   function readThemeObject() {
     var fallback = { appearance: "light", tokens: {}, editor: null };
     try {
-      if (!api || !api.theme) { return fallback; }
-      var th = api.theme;
+      var a = bridge();
+      if (!a || !a.theme) { return fallback; }
+      var th = a.theme;
       if (typeof th === "function") { th = th(); }
       // 老宿主：theme 直接是 "dark"/"light" 字符串
       if (typeof th === "string") {

@@ -378,9 +378,18 @@
   // 用户在 DBX 里切了语言，本插件通过 dbx-plugin-env 事件实时同步。
   function detect() {
     var hostLoc = "";
-    try {
-      if (window.dbxPlugin && window.dbxPlugin.locale) { hostLoc = String(window.dbxPlugin.locale); }
-    } catch (e) { /* 忽略 */ }
+    // 优先走桥接层的 locale()：它已经做了「宿主未确认前不猜语言」的守卫。
+    // 为什么必须守卫：index.html 的静态文案是中文，若在 init 到达前读到
+    // 桥接闭包的英文默认值就切英文，界面会出现「中文→英文→中文」的闪烁，
+    // 与首帧主题闪烁同源。桥接层不可用时才退回直接读 dbxPlugin.locale。
+    var store = window.TranslationStore;
+    if (store && typeof store.locale === "function") {
+      try { hostLoc = String(store.locale() || ""); } catch (e) { hostLoc = ""; }
+    } else {
+      try {
+        if (window.dbxPlugin && window.dbxPlugin.locale) { hostLoc = String(window.dbxPlugin.locale); }
+      } catch (e) { /* 忽略 */ }
+    }
     // 宿主给了无法识别的值时回退 zh-CN（本插件的主要用户是中文开发者）
     current = normalize(hostLoc) || "zh-CN";
     return current;

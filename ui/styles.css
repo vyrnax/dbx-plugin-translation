@@ -19,33 +19,34 @@
 
 /* ============ 主题变量 ============ */
 :root {
-  --bg: #f6f7f9;
-  --panel: #ffffff;
-  --panel-2: #f0f2f5;
-  --panel-3: #e8eaef;
-  --border: #e3e6ea;
-  --border-strong: #cfd4da;
-  --text: #1f2329;
-  --text-2: #646a73;
+  --bg: var(--color-background, #f6f7f9);
+  --panel: var(--color-card, #ffffff);
+  --panel-2: var(--color-muted, #f0f2f5);
+  --panel-3: var(--color-accent, #e8eaef);
+  --border: var(--color-border, #e3e6ea);
+  --border-strong: var(--color-input, #cfd4da);
+  --text: var(--color-foreground, #1f2329);
+  --text-2: var(--color-muted-foreground, #646a73);
   --text-3: #8f959e;
-  --primary: #3370ff;
+  --primary: var(--color-primary, #3370ff);
   --primary-hover: #245bdb;
   --primary-weak: #e8f0ff;
   /* 前景色变量：宿主投递 --color-primary-foreground 时会被 applyTheme 覆盖。
      不硬编码 #fff 的原因：用户若把主色改成浅色（例如淡黄），
      白色文字就会看不清；跟随宿主的 primary-foreground 才能保证对比度。 */
-  --primary-fg: #ffffff;
-  --danger: #f5483b;
+  --primary-fg: var(--color-primary-foreground, #ffffff);
+  --danger: var(--color-destructive, #f5483b);
   --danger-weak: #fdecea;
-  --danger-fg: #ffffff;
-  --warn: #ff9f0a;
+  --danger-fg: var(--color-destructive-foreground, #ffffff);
+  --warn: var(--color-warning, #ff9f0a);
   --warn-weak: #fff4e5;
-  --ok: #34c759;
+  --ok: var(--color-success, #34c759);
   --ok-weak: #e8f9ed;
   --ok-fg: #ffffff;
   --shadow: 0 6px 24px rgba(20, 30, 50, .08);
   --shadow-sm: 0 2px 8px rgba(20, 30, 50, .06);
-  --radius: 10px;
+  --mix-shade: #000000;
+  --radius: var(--radius-md, 10px);
   --radius-sm: 6px;
 
   /* 状态栏固定高度：与宿主 DBX 左侧栏底部状态条对齐（实测约 28px）。
@@ -57,6 +58,7 @@
   /* 引擎图标槽：所有图标经光学归一（内容最长边统一占画布 88%）后，
      在这个固定方槽里显示为完全一致的视觉尺寸。 */
   --icon-size: 18px;
+  color-scheme: light dark;
   /* topbar 品牌图标里「文」字的颜色：随明暗主题切换。
      内联 SVG 能直接吃 CSS 变量，比 assets/plugin.svg 里的
      prefers-color-scheme 更可靠（那个只在宿主按图片加载时才生效）。 */
@@ -82,32 +84,50 @@
 
 body[data-theme="dark"] {
   --brand-fg: #F0F4F8;
-  --bg: #16181d;
-  --panel: #1f2329;
-  --panel-2: #262b32;
-  --panel-3: #2f353d;
-  --border: #33383f;
-  --border-strong: #454c55;
-  --text: #e6e8eb;
-  --text-2: #a7adb5;
+  --bg: var(--color-background, #16181d);
+  --panel: var(--color-card, #1f2329);
+  --panel-2: var(--color-muted, #262b32);
+  --panel-3: var(--color-accent, #2f353d);
+  --border: var(--color-border, #33383f);
+  --border-strong: var(--color-input, #454c55);
+  --text: var(--color-foreground, #e6e8eb);
+  --text-2: var(--color-muted-foreground, #a7adb5);
   --text-3: #767c85;
-  --primary: #5b8cff;
+  --primary: var(--color-primary, #5b8cff);
   --primary-hover: #7aa2ff;
   --primary-weak: #25304a;
-  --primary-fg: #10131a;
-  --danger: #ff6b5e;
+  --primary-fg: var(--color-primary-foreground, #10131a);
+  --danger: var(--color-destructive, #ff6b5e);
   --danger-weak: #3a2622;
-  --danger-fg: #1a0f0d;
-  --warn: #ffb340;
+  --danger-fg: var(--color-destructive-foreground, #1a0f0d);
+  --warn: var(--color-warning, #ffb340);
   --warn-weak: #3a2f1c;
-  --ok: #3fd17a;
+  --ok: var(--color-success, #3fd17a);
   --ok-weak: #1e3327;
   --ok-fg: #0d1a12;
   --shadow: 0 6px 24px rgba(0, 0, 0, .35);
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, .25);
+  --mix-shade: #ffffff;
 }
 
 /* ============ 基础 ============ */
+/* 派生色自动跟随：弱底色由最终的 --bg 与主色/语义色混合得到，
+   hover 方向由 --mix-shade 控制（浅色主题往黑压、深色主题往白提），
+   因此宿主注入 token 或明暗切换后，浅底永远与当前主题协调，
+   不需要再为它单独维护明暗两套硬编码值。
+   不支持 color-mix 的老浏览器沿用上面 :root / dark 块里的兜底值。 */
+@supports (color: color-mix(in srgb, red 50%, blue)) {
+  :root {
+    --primary-weak: color-mix(in srgb, var(--primary) 12%, var(--bg));
+    --primary-hover: color-mix(in srgb, var(--primary) 85%, var(--mix-shade));
+    --danger-weak: color-mix(in srgb, var(--danger) 12%, var(--bg));
+    --warn-weak: color-mix(in srgb, var(--warn) 14%, var(--bg));
+    --ok-weak: color-mix(in srgb, var(--ok) 12%, var(--bg));
+    --text-3: color-mix(in srgb, var(--text-2) 70%, var(--bg));
+  }
+}
+
+
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {

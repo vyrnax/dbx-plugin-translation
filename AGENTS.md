@@ -842,6 +842,12 @@ document.addEventListener("dbx-plugin-env", onEnv, true);   // 双注册兼容�
 
 对策是加一层 `HOST_TOKEN_MAP` 映射（宿主名 → 本项目名），且**只在宿主确实投递了该 token 时才覆盖**，否则会把 CSS 兜底值冲成 undefined。
 
+> **v0.2.6 更新**：上面「只有明暗切换生效」的结论已经过时。现在 `styles.css` 的 `:root`
+> 直接写成 `--bg: var(--color-background, #f6f7f9)` 这种「宿主 token 优先 + 现值兜底」形态，
+> 宿主注入的调色板在 **CSS 层**就生效（不再等 JS），这也是修掉首帧白屏的主手段（见 6.10.7）。
+> `HOST_TOKEN_MAP` 仍然保留，作用变成「给不消费 `--color-*` 的老宿主 / 开发宿主补齐映射」，
+> 两条通道写入的是同一个值，不会互相打架。
+
 **映射目标必须在 CSS 里真实定义且被消费**，否则映射写了等于没写。本项目曾出现过映射到 `--primary-fg` 但 CSS 里根本没这个变量、按钮仍硬编码 `color: #fff` 的情况。`_verify.mjs` 现在会解析 `HOST_TOKEN_MAP` 的每一对，逐个核对目标变量在 CSS 中「已定义」且「被 `var()` 消费」。
 
 #### 6.10.4 字体跟随的落地方式
@@ -873,6 +879,61 @@ body { font-family: var(--sans); }
 
 必须测试浅色/深色主题和 `zh-CN`/`en` 两种语言。
 
+#### 6.10.7 首次打开插件白屏一下（v0.2.6 修复，三条根因叠加）
+
+**症状**：宿主是深色 + 中文，但第一次进入插件时界面是**浅色 + 英文**，约 0.4 秒后才跳到深色中文。之后再切主题一切正常，所以「跟随功能可用」会掩盖这个缺陷；浅色宿主下更是完全看不出。**参照项目 `dbx-plugin-cronpulse` 无此问题。**
+
+用户诊断日志是决定性证据：
+
+```
++0.004s [ OK ] 宿主桥接 ready（dbxPlugin.ready）  ->  已收到宿主 init 消息
++0.431s [ OK ] 侧车调用 translate/ping            ->  427ms
++0.432s [ OK ] 应用宿主主题                        ->  appearance=dark tokens=182
+```
+
+`init` 在 +4ms 就到了，主题却在 +432ms 才应用 —— **中间 428ms 就是白屏窗口，而且是我们自己制造的**。
+
+**根因 a：CSS 没消费宿主 token。**
+宿主在收到 `init` 消息时会把 `--color-*` **直接 `setProperty` 到 iframe 的 `documentElement`**（dev-runtime `runtime.mjs` 的 `applyTheme()`）。但本项目 `styles.css` 的 `:root` 全是硬编码浅色，`var(--color-` 出现 **0 次** —— 宿主注入的变量根本没人读，配色只能等 JS 搬运。
+cronpulse 不白屏，正因为它的 `:root` 写的是 `--cp-bg: var(--color-background, #ffffff)`，宿主注入即生效，**不依赖 JS**。
+
+```css
+/* ❌ 首帧必然是浅色，必须等 JS */
+:root { --bg: #f6f7f9; }
+
+/* ✅ 宿主注入即生效，JS 只是锦上添花 */
+:root { --bg: var(--color-background, #f6f7f9); }
+```
+
+**根因 b：`applyTheme()` 在宿主确认前把外观钉死成 light。**
+宿主确认前 `readThemeObject()` 返回兜底 `{appearance:"light"}`，而原代码无条件写 `body[data-theme]` 与 `color-scheme`，于是深色宿主被强行标记成浅色。
+对策：外观取值优先级改为 **实测底色亮度 > 宿主声明 > 什么都不写**。宿主未确认（`isEnvConfirmed()` 为假）且实测不出亮度时，**宁可不写标记**，让 `:root` 兜底与 `color-scheme: light dark` 自己按宿主 token 走。亮度判定函数 `toneOf()` 覆盖 hex / rgb / hsl / oklch 四种写法（抄自 cronpulse `bridge.js`）。
+
+**根因 c：读主题走模块内变量 `api`，而它赋值太晚。**
+`storage.js` 的 `readThemeObject()` 判的是 `if (!api || !api.theme)`，但 `api` 要等 `S.init()` 里的 `waitBridge()` 才赋值。`boot()` 第一步在 `S.init()` **之前**，所以必然拿到 `api === null` → 返回兜底 light。
+对策：新增 `bridge()` —— 优先读 `window.dbxPlugin`（宿主注入是同步的），`api` 只作已缓存句柄的兜底。同时用「`theme` 是否非空」判断宿主是否已确认（SDK bootstrap 里 `theme` 在 init 前是 `undefined`），比等 `apiReady` 更早。
+
+**顺带修掉的语言闪烁**：同一时机下 `dbxPlugin.locale` 也是桥接闭包的初始值（桌面宿主多为英文默认），拿它 `detect()` 会把静态中文刷成英文再翻回来。现在宿主未确认前 `locale()` 直接返回 `zh-CN`，保持 `index.html` 的静态中文不动。
+
+**为什么 `ping` 慢会把主题一起拖慢**：老代码把「应用主题」放在 `S.init()` 链尾（`waitBridge → waitReady → readContext → ping` 之后）。任何一环慢，主题就跟着慢。现在额外订阅 `dbx-plugin-init` 事件，init 一到立即刷新，与侧车健康检查解耦。
+
+**派生色也要跟着走**：`--primary-weak` / `--danger-weak` / `--warn-weak` / `--ok-weak` / `--text-3` / `--primary-hover` 原来各写死明暗两套值，宿主换成深色时会出现「宿主深色但提示条底色仍是浅色」。改用 `color-mix()` 由最终生效的 `--bg` 与主色派生，hover 方向由 `--mix-shade`（浅主题 `#000`、深主题 `#fff`）控制，并用 `@supports (color: color-mix(...))` 包住，老浏览器自动沿用兜底值。
+
+**验证方式（不要只靠读代码下结论）**：无头 Edge 对照实验 —— 把 `ui/` 复制到临时目录，在 `<head>` 最前注入模拟宿主脚本（同步 `setProperty` 深色 token + `dbxPlugin` 桥接 + `invoke` 故意慢 400ms），分别跑 `git HEAD`（修复前）与工作区（修复后），读 `getComputedStyle(body).backgroundColor`：
+
+| 场景 | 修复前 | 修复后 |
+|---|---|---|
+| 深色宿主（带 token） | `rgb(246,247,249)` 浅 | `rgb(22,24,29)` 深 |
+| 浅色宿主（带 token） | `rgb(246,247,249)` 兜底 | `rgb(255,255,255)` 跟随宿主 |
+| 老宿主（只有 appearance，无 token） | `rgb(246,247,249)` 浅 | `rgb(22,24,29)` 深 |
+| 桥接完全不存在 | `rgb(246,247,249)` 浅 | `rgb(246,247,249)` 浅（正确兜底，未回归） |
+
+注意第 2 行：修复前连浅色宿主都没真正跟随（用的是自己的兜底色），这条是顺手补上的真实缺口。
+
+**闸门固化**：`_domcheck.py` 第 ⑦ 节静态校验 —— `:root` 必须含 `var(--color-*)`、核心变量（`--bg`/`--panel`/`--text`/`--border`/`--primary`）必须真的引用宿主 token、`color-scheme` 不得写成 `light`、`applyTheme` 不得直接写 `document.body.dataset.theme`、`readThemeObject` 必须走 `bridge()`。
+已做变异验证：四处分别改坏，闸门均正确报红（**新闸门必须验证它会红，否则等于没加**）。
+
+**通用教训**：凡是「跟随宿主」的视觉状态，**优先让 CSS 直接消费宿主注入的变量**，JS 只做 CSS 做不到的部分。把视觉初始化挂在一条含网络/IPC 的异步链后面，等于给首帧加了一个不确定的空白窗口。
 
 ---
 

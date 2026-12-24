@@ -93,7 +93,7 @@ import (
 // 运行时反读保证了「包里的 manifest 说什么版本，侧车就自报什么版本」。
 const (
 	pluginID      = "com.vyrnax.translation"
-	pluginVersion = "0.2.5"
+	pluginVersion = "0.2.6"
 )
 
 // 全局在飞翻译任务上限。
@@ -252,12 +252,16 @@ func engineErr(err error) *RPCError {
 // 为什么需要回退：开发宿主与桌面端注入的环境变量名可能不同，
 // 而「拿不到数据目录」不应该让侧车直接崩溃 —— 退到 ./data 至少能跑起来，
 // 用户的数据也不会丢（只是位置不理想）。
+//
+// 【必须过 store.NormalizeDataDir】：DBX 新版在 Windows 上注入的是
+// `\\?\C:\...` 形态，普通文件 API 能用、SQLite 打不开，
+// 症状是升级后突然「数据存储不可用 / 请检查读写权限」，而权限完全正常。
 func dataDir() string {
 	if d := strings.TrimSpace(os.Getenv("DBX_PLUGIN_DATA_DIR")); d != "" {
-		return d
+		return store.NormalizeDataDir(d)
 	}
 	if d := strings.TrimSpace(os.Getenv("DBX_PLUGIN_SPACE")); d != "" {
-		return d
+		return store.NormalizeDataDir(d)
 	}
 	if base, err := os.UserConfigDir(); err == nil && base != "" {
 		return filepath.Join(base, "dbx", "plugins", pluginID)
@@ -545,8 +549,13 @@ func revArg(values map[string]any) int {
 // 但所有需要读写的方法都必须先过这道检查，给出明确的错误而不是 panic。
 func (p *plugin) requireStore() *RPCError {
 	if p.store == nil {
+		// 文案不能只写「检查读写权限」：线上这次真实原因是宿主注入了
+		// SQLite 无法解析的路径形态，权限完全正常 —— 只提示权限会把用户
+		// 和排查者一起带偏（我去第一反应也被它带偏了）。
 		return dbxpluginsdk.NewError(-32002,
-			"数据存储不可用：无法打开 translation.db。请检查插件数据目录的读写权限，或查看 sidecar-trace.log 了解详情。")
+			"数据存储不可用：无法打开 translation.db。"+
+				"可能原因：插件数据目录不可写，或宿主给出的目录路径无法被数据库解析。"+
+				"请查看 sidecar-trace.log 中「打开数据库失败」一条（含实际路径与原始错误）。")
 	}
 	return nil
 }
@@ -2329,6 +2338,12 @@ func newID(prefix string) string {
 //  6. 启动 RPC 服务
 func main() {
 	dir := dataDir()
+	// 宿主注入的原始值与实际采用的值不同 ⇒ 说明前缀被剥掉了。
+	// 必须记进日志：线上第一次遇到时，界面只会说「检查读写权限」，
+	// 而真实原因是路径形态 —— 有这两行日志就能一眼定位。
+	if raw := strings.TrimSpace(os.Getenv("DBX_PLUGIN_DATA_DIR")); raw != "" && raw != dir {
+		trace.Log("宿主注入的数据目录已归一化:\n  原值 = %s\n  采用 = %s", raw, dir)
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		// 数据目录都建不了，侧车无法工作。但仍不能写 stdout（会污染协议），
 		// 只能写 stderr 然后退出，让宿主报告「后端进程退出」。
@@ -2347,7 +2362,10 @@ func main() {
 		// 不退出：让前端通过 translate/ping 的 dbOk=false 得知，
 		// 并在 UI 上显示可操作的错误（例如「数据目录无写权限」）。
 		// 直接退出会让用户看到「插件无响应」，完全不知道该查什么。
+		// 原始错误只进日志：驱动给的 "out of memory (14)" 属于误导文案，
+		// 写进界面会把人往内存方向带；留在日志里才对定位有用。
 		trace.Log("打开数据库失败（侧车仍会启动，前端将进入降级模式）: %v", stErr)
+		trace.Log("本次采用的数据目录: %s", dir)
 	}
 
 	prot := secret.Default(pluginID)

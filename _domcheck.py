@@ -240,6 +240,79 @@ if i18n_bad:
 else:
     print("OK：i18n 键覆盖完整（HTML + t() 引用的 %d 个键在 zh-CN/en 两份字典里都有）。" % len(need))
 
+# ---------- ⑦ 首帧主题跟随 ----------
+# 历史事故（用户连续两轮反馈）：深色宿主下第一次打开插件是白屏/浅色，
+# 约 430ms 后才变深色。根因有两条，都必须静态兜住：
+#
+#   a) styles.css 的 :root 全是硬编码浅色，var(--color-*) 出现 0 次 ——
+#      宿主随 init 注入的 --color-* token 根本没有被消费，
+#      配色只能等 JS 的 applyTheme() 搬运，而它排在 S.init() 链尾。
+#      对照：dbx-plugin-cronpulse 的 :root 写成 var(--color-background, #fff)，
+#      宿主注入即生效，所以它没有首帧问题。
+#   b) applyTheme() 在宿主确认前按兜底 appearance=light 无条件写
+#      body[data-theme] 与 color-scheme，把深色宿主钉成浅色。
+#
+# 这两条在浅色主题下【完全看不出】，切主题也正常，只有深色首帧才暴露，
+# 所以固化成闸门而不是靠人眼回归。
+css = read("styles.css")
+root_block = re.search(r":root\s*\{(.*?)\n\}", css, re.S)
+theme_bad = []
+if not root_block:
+    theme_bad.append("styles.css 找不到 :root 块")
+else:
+    body_root = root_block.group(1)
+    if "var(--color-" not in body_root:
+        theme_bad.append(
+            ":root 里没有 var(--color-*) —— 宿主随 init 注入的 token 不会被消费，"
+            "首帧必然停在硬编码浅色（白屏根因 a）")
+    if "var(--font-sans" not in body_root:
+        theme_bad.append(":root 的字体没有走 var(--font-sans, 兜底)")
+    if re.search(r"color-scheme\s*:\s*light\s*;", body_root):
+        theme_bad.append(
+            ":root 把 color-scheme 钉死成 light —— 深色宿主的原生控件首帧会是浅色（白屏根因 b）")
+    # 核心颜色变量必须真的引用宿主 token，而不是只在注释里提一句
+    for var_name in ("--bg", "--panel", "--text", "--border", "--primary"):
+        m = re.search(r"(^|\n)\s*%s\s*:[^;]*;" % re.escape(var_name), body_root)
+        if m and "var(--color-" not in m.group(0):
+            theme_bad.append(":root 的 %s 未引用宿主 --color-* token" % var_name)
+
+# applyTheme 不得在拿到可信依据前无条件写外观标记
+app_fn = re.search(r"function applyTheme\s*\([^)]*\)\s*\{(.*?)\n  \}", app_code, re.S)
+if not app_fn:
+    theme_bad.append("app.js 找不到 applyTheme 函数")
+else:
+    fn = app_fn.group(1)
+    if re.search(r"document\.body\.dataset\.theme\s*=", fn):
+        theme_bad.append(
+            "applyTheme 直接写 document.body.dataset.theme —— "
+            "应改为只在实测出亮度/宿主已确认时经 markAppearance 写入（白屏根因 b）")
+    if "isEnvConfirmed" not in fn and "toneOf" not in fn:
+        theme_bad.append(
+            "applyTheme 既没实测亮度(toneOf)也没判断宿主是否已确认(isEnvConfirmed)，"
+            "会把兜底 light 当成宿主真值")
+
+# storage.js 读主题必须走 bridge()，不能只读模块内 api ——
+# api 要等 S.init() 的 waitBridge 才赋值，boot() 第一步读它必然拿到 null，
+# 于是「宿主 init 早到了、我们却说自己没主题」。这是本项目最隐蔽的一条根因。
+if "function bridge(" not in storage:
+    theme_bad.append("storage.js 缺少 bridge()：读宿主桥接必须优先 window.dbxPlugin")
+else:
+    rt = re.search(r"function readThemeObject\s*\([^)]*\)\s*\{(.*?)\n  \}", storage, re.S)
+    if not rt:
+        theme_bad.append("storage.js 找不到 readThemeObject")
+    elif "bridge()" not in rt.group(1):
+        theme_bad.append(
+            "readThemeObject 仍在读模块内 api 而非 bridge() —— "
+            "boot() 首帧会拿到 null 而误判宿主无主题（白屏根因 c）")
+
+if theme_bad:
+    for msg in theme_bad:
+        print("!! 首帧主题跟随：%s" % msg)
+    fails.append("theme")
+else:
+    print("OK：首帧主题跟随（:root 消费宿主 token、applyTheme 不钉死 light、"
+          "readThemeObject 走 bridge()）。")
+
 # ---------- 汇总 ----------
 print()
 if fails or dupes_all or missing or i18n_bad:

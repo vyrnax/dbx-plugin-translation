@@ -17,7 +17,7 @@
   "source": "https://github.com/vyrnax/dbx-plugin-translation",
   "homepage": "https://github.com/vyrnax/dbx-plugin-translation",
   "license": "Apache-2.0",
-  "releaseNotes": "0.2.5：\n1、新增标识符自动分词\n2、字段名/变量名不再被机器翻译原样吐回\n3、原文、译文与历史记录一律保持原样，无感知\n4、大小写按语义保留（US≠us，ID≠it）\n5、新增方向自适应：目标是中文而原文也是中文时自动反向翻译\n6、设置页可一键关闭分词与换向",
+  "releaseNotes": "0.2.6：\n1、修复升级DBX后数据无法保存\n2、修复首次打开先白屏再变深色\n3、修复首次打开闪一下英文\n4、首帧即跟随宿主配色与圆角\n5、提示条底色深浅主题自动协调\n6、已有引擎与历史不会丢失",
   "localizations": {
     "en": {
       "name": "Translation",

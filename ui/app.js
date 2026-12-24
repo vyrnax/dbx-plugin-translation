@@ -320,24 +320,75 @@
     return "";
   }
 
+  // toneOf 从颜色字面量判断深/浅，识别不出返回 ""。
+  //
+  // 为什么需要它而不是直接信 theme.appearance：
+  //   宿主在 init 之前，themeObject() 返回的是兜底值 light；
+  //   而宿主注入的 --color-* token 是随 init 一起落到根元素上的，
+  //   实测底色亮度能拿到【当前真实渲染出来】的颜色，
+  //   比可能滞后或被兜底值污染的 appearance 更权威。
+  //   这一点抄自 dbx-plugin-cronpulse 的 bridge.js（它没有首帧白屏问题）。
+  function toneOf(color) {
+    var text = String(color || "").trim().toLowerCase();
+    if (!text) { return ""; }
+    var m = /^#([0-9a-f]{3,8})\b/.exec(text);
+    if (m) {
+      var hex = m[1];
+      if (hex.length === 3 || hex.length === 4) {
+        hex = hex.split("").map(function (c) { return c + c; }).join("");
+      }
+      var r = parseInt(hex.slice(0, 2), 16);
+      var g = parseInt(hex.slice(2, 4), 16);
+      var b = parseInt(hex.slice(4, 6), 16);
+      if (!isFinite(r) || !isFinite(g) || !isFinite(b)) { return ""; }
+      return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.55 ? "light" : "dark";
+    }
+    m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)/.exec(text);
+    if (m) {
+      return (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255 > 0.55
+        ? "light" : "dark";
+    }
+    m = /^oklch\(\s*([\d.]+)(%?)/.exec(text);
+    if (m) {
+      var l = Number(m[1]) / (m[2] ? 100 : 1);
+      return isFinite(l) && l > 0.6 ? "light" : "dark";
+    }
+    m = /^hsla?\(\s*[\d.]+(?:deg)?[\s,]+[\d.]+%[\s,]+([\d.]+)%/.exec(text);
+    if (m) { return Number(m[1]) > 55 ? "light" : "dark"; }
+    return "";
+  }
+
+  // markAppearance 把明暗外观写到所有约定位置。
+  // 只在拿到可信依据（宿主确认 或 实测出亮度）时调用 ——
+  // 没依据时【什么都不写】，让 styles.css 的 :root 兜底与
+  // color-scheme: light dark 自己按宿主注入的 token 走，
+  // 这样首帧就不会被强行钉成浅色。
+  function markAppearance(tone) {
+    if (tone !== "dark" && tone !== "light") { return; }
+    var root = document.documentElement;
+    document.body.dataset.theme = tone;
+    root.dataset.dbxTheme = tone;
+    if (root.classList) {
+      if (tone === "dark") { root.classList.add("dark"); }
+      else { root.classList.remove("dark"); }
+    }
+    // colorScheme 让原生控件（滚动条、表单、下拉弹层）也跟随明暗
+    try { root.style.colorScheme = tone; } catch (e) { /* 老浏览器忽略 */ }
+  }
+
   function applyTheme() {
     var theme = (S && typeof S.themeObject === "function")
       ? S.themeObject()
       : { appearance: (S && S.theme ? S.theme() : "light"), tokens: {}, editor: null };
 
-    var appearance = theme.appearance === "dark" ? "dark" : "light";
     var root = document.documentElement;
 
-    // 1) 外观：同时设置多个约定位置，兼容不同 CSS 选择器写法
-    //    （本项目用 body[data-theme]，但也设 root 的 dataset 与 class 以防万一）
-    document.body.dataset.theme = appearance;
-    root.dataset.dbxTheme = appearance;
-    if (root.classList) {
-      if (appearance === "dark") { root.classList.add("dark"); }
-      else { root.classList.remove("dark"); }
-    }
-    // colorScheme 让原生控件（滚动条、表单）也跟随明暗
-    try { root.style.colorScheme = appearance; } catch (e) { /* 老浏览器忽略 */ }
+    // 1) 外观标记推迟到 tokens 落盘之后再定（见函数末尾）。
+    //    原来这里直接按 theme.appearance 写 body[data-theme] 与 color-scheme，
+    //    而宿主确认前 appearance 恒为兜底 light，于是深色宿主也被刷成浅色，
+    //    要等到 S.init() 链尾（含侧车 ping，实测 400ms+）才纠正 —— 白屏就是这么来的。
+    var declared = (theme.appearance === "dark" || theme.appearance === "light")
+      ? theme.appearance : "";
 
     // 2) tokens：把宿主投递的颜色/字体/圆角变量应用到根元素
     var flat = flattenTokens(theme.tokens, "", {});
@@ -383,10 +434,28 @@
     }
     appliedTokens = flat;
 
+    // 外观取值优先级：实测底色亮度 > 宿主声明的 appearance > 什么都不写。
+    // 实测放在最前：token 已经 setProperty 到根元素，此刻读 computed style
+    // 得到的是【即将渲染】的真实颜色，能避开 appearance 与 token 短暂不同步。
+    var tone = toneOf(flat["--color-background"]) || toneOf(flat["--color-card"]);
+    if (!tone) {
+      try {
+        tone = toneOf(typeof getComputedStyle === "function"
+          ? getComputedStyle(root).getPropertyValue("--color-background") : "");
+      } catch (e) { tone = ""; }
+    }
+    // 宿主还没确认时，兜底值（light）不可信，宁可不写也不要把界面钉成浅色
+    if (!tone && S && typeof S.isEnvConfirmed === "function" && !S.isEnvConfirmed()) {
+      declared = "";
+    }
+    if (!tone) { tone = declared; }
+    markAppearance(tone);
+
     // 记录到诊断，便于排查「主题没跟随」时确认宿主到底投递了什么
     if (S && S.log) {
       S.log("应用宿主主题", true,
-        "appearance=" + appearance + " tokens=" + names.length +
+        "tone=" + (tone || "(未定，走 CSS 兜底)") +
+        " declared=" + (declared || "(无)") + " tokens=" + names.length +
         " 映射到语义变量=" + mapped +
         (flat["--font-sans"] ? " font-sans=有" : " font-sans=无(用兜底)") +
         (flat["--font-mono"] ? " font-mono=有" : " font-mono=无(用兜底)"));
@@ -1454,6 +1523,20 @@
     window.addEventListener("dbx-plugin-env", onEnv, true);
     document.addEventListener("dbx-plugin-env", onEnv, true);
 
+    // 【首帧不闪的关键】同样订阅 init 事件。
+    //
+    // 为什么：宿主把真实 locale 与 --color-* token 随 init 一起投递
+    // （SDK bootstrap 收到 init 后立刻 setProperty 到根元素），
+    // 而老逻辑要等 S.init() 走完 waitBridge → waitReady → readContext → ping
+    // 才第一次用真值刷新主题 —— 用户 0.2.5 的诊断日志实测：
+    //   +0.004s 已收到 init，但 +0.432s 才「应用宿主主题」。
+    // 中间 428ms 就是白屏窗口。init 事件一到就刷新可把它压到 0。
+    var onInitEnv = function () {
+      try { onEnv(); } catch (e) { reportErr("响应 init", e); }
+    };
+    window.addEventListener("dbx-plugin-init", onInitEnv, true);
+    document.addEventListener("dbx-plugin-init", onInitEnv, true);
+
     // onInit 兜底：某些宿主在桥接就绪时只发 init 不发 env，
     // 此时也要应用一次主题，否则首屏可能用错外观。
     if (S && typeof S.onInit === "function") {
@@ -1584,7 +1667,13 @@
     // 注意：此时宿主的 init 消息可能还没到达，dbxPlugin.locale / theme
     // 读到的是桥接闭包的【初始值】而非真实值。所以这里只是先画出一个
     // 可用的界面，真正的语言与主题要在 S.init() 完成后【重新探测一次】。
-    if (window.TranslationI18N) { window.TranslationI18N.detect(); }
+    // 宿主还没确认时不要 detect()：此时 dbxPlugin.locale 是桥接闭包的
+    // 初始值（桌面宿主多为英文默认），拿它刷新会把静态中文界面刷成英文，
+    // 等 init 到达再翻回中文 —— 与白屏同源的一次闪烁。
+    // index.html 里的静态文案本来就是中文，保持不动即可。
+    if (S.isEnvConfirmed && S.isEnvConfirmed() && window.TranslationI18N) {
+      window.TranslationI18N.detect();
+    }
     applyI18N();
     applyTheme();
     bindEvents();

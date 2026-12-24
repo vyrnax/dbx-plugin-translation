@@ -121,6 +121,10 @@ type HistoryItem struct {
 // 重试一次能消掉绝大多数瞬态失败。错误消息带语句序号与库路径，
 // 便于用户远程反馈时定位。
 func Open(dir string) (*Store, error) {
+	// 归一化放在这里而不是只靠调用方洗过：Open 是所有建库路径的唯一必经入口，
+	// 任何一处忘了洗就会得到「打不开库、但目录权限一切正常」这种极难自查的失败。
+	// 详见 NormalizeDataDir。
+	dir = NormalizeDataDir(dir)
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("数据目录为空")
 	}
