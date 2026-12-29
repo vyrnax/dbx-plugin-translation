@@ -55,7 +55,7 @@
   var MAX_UPSTREAM_BYTES = 1500 * 1000;
 
   /* ============ 版本号（打包脚本会校验它与 manifest.version 一致）============ */
-  var UI_VERSION = "0.2.6";
+  var UI_VERSION = "0.2.7";
 
   /* ============ 诊断日志 ============
    * 安装后白屏 / 存不上时，这份报告是唯一的排查证据。
@@ -179,12 +179,17 @@
   var listeners = [];
   var status = {
     backend: "unknown",       // sidecar | memory | none
-    persistent: false,        // 是否真的落盘了
+    // null = 还没问过侧车；false = 问过且确认不行。
+    //
+    // 为什么初始值不能是 false：boot() 第一步就渲染状态，那时 ping 还没发出去。
+    // 若 false 兼表「没探测」与「探测过且坏了」，首屏必然闪一下
+    // 「侧车不可用：数据未持久化」—— 用户反馈的正是这一闪。
+    persistent: null,         // 是否真的落盘了
     available: false,
     ok: true,
     lastError: "",
     hostAvailable: false,
-    sidecarAvailable: false,
+    sidecarAvailable: null,   // 同上：null=未探测
     sidecarError: "",
     sidecarVersion: "",
     dataDir: "",
@@ -452,7 +457,11 @@
     var watchdog = setTimeout(function () {
       if (!initDone) {
         note("启动看门狗触发", false, "已耗时 " + WATCHDOG_TIMEOUT + "ms 仍未完成初始化");
-        setStatus({ lastError: "初始化超时，卡在：" + (diag.length ? diag[diag.length - 1].step : "未知步骤") });
+        // 超时同样要把 null 落成 false，否则永远停在「初始化中…」不报错
+        setStatus({
+          persistent: false, sidecarAvailable: false,
+          lastError: "初始化超时，卡在：" + (diag.length ? diag[diag.length - 1].step : "未知步骤")
+        });
       }
     }, WATCHDOG_TIMEOUT);
 
@@ -487,6 +496,13 @@
         .catch(function (err) {
           clearTimeout(watchdog);
           initDone = true;
+          // 初始化链在 ping 之前就断了。这里必须把两个 null 落成 false，
+          // 否则界面永远停在「初始化中…」而一句提示都没有 ——
+          // 那不是低调，那是把真故障藏起来。
+          setStatus({
+            persistent: false, sidecarAvailable: false,
+            sidecarError: errText(err), lastError: errText(err)
+          });
           note("=== 桥接初始化失败 ===", false, errText(err));
           return status;
         });

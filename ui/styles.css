@@ -46,6 +46,13 @@
   --shadow: 0 6px 24px rgba(20, 30, 50, .08);
   --shadow-sm: 0 2px 8px rgba(20, 30, 50, .06);
   --mix-shade: #000000;
+
+  /* 菜单/下拉项的高亮底色（兜底值，下方 @supports 用 color-mix 派生覆盖）。
+     为什么不用 --panel-2：它是「次级面板底色」，深色下与 --panel 只差 7/255 亮度，
+     鼠标扫过去几乎看不出 —— 用户反馈的「下拉框完全没反应」就是这个。
+     菜单高亮必须由前景色按更高比例混出，才能保证两个主题都有足够对比度。 */
+  --menu-hover: #eceff4;
+  --menu-press: #dfe4ec;
   --radius: var(--radius-md, 10px);
   --radius-sm: 6px;
 
@@ -108,6 +115,8 @@ body[data-theme="dark"] {
   --shadow: 0 6px 24px rgba(0, 0, 0, .35);
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, .25);
   --mix-shade: #ffffff;
+  --menu-hover: #333b45;
+  --menu-press: #3f4955;
 }
 
 /* ============ 基础 ============ */
@@ -124,6 +133,14 @@ body[data-theme="dark"] {
     --warn-weak: color-mix(in srgb, var(--warn) 14%, var(--bg));
     --ok-weak: color-mix(in srgb, var(--ok) 12%, var(--bg));
     --text-3: color-mix(in srgb, var(--text-2) 70%, var(--bg));
+
+    /* 菜单高亮：由【前景色】混入面板色，而不是拿另一个面板色去比。
+       前景色在深色主题下是浅色、浅色主题下是深色，
+       因此两个主题都能得到方向正确、对比度足够的反色高亮，
+       宿主换任意调色板也自动跟随，不必再维护明暗两套硬编码值。
+       9% / 16% 两档参照 macOS 与 Fluent UI 的菜单 hover/press 强度。 */
+    --menu-hover: color-mix(in srgb, var(--text) 9%, var(--panel));
+    --menu-press: color-mix(in srgb, var(--text) 16%, var(--panel));
   }
 }
 
@@ -205,9 +222,20 @@ body {
 .menu-item {
   display: block; width: 100%; text-align: left; border: 0;
   background: transparent; color: var(--text); padding: 7px 10px;
-  border-radius: var(--radius-sm); cursor: pointer; font-size: 13px; font-family: inherit;
+  /* 原生菜单惯例用箭头而非小手：整行都是命中区，pointer 是「独立控件」的语义 */
+  cursor: default; font-size: 13px; font-family: inherit;
+  transition: background-color .12s ease, color .12s ease;
 }
-.menu-item:hover { background: var(--panel-2); }
+.menu-item:hover { background: var(--menu-hover); color: var(--text); }
+.menu-item:active { background: var(--menu-press); }
+/* .menu-item 是 <button>，原生可聚焦，所以 focus-visible 有意义：
+   没有它，键盘 Tab 过来完全看不出落在哪一项。
+   （对比：.kind-item 是 <li> 且没有 tabindex，给它写 focus-visible 就是死代码，
+   所以那边不做键盘态，见下面的注释。） */
+.menu-item:focus-visible {
+  outline: 2px solid var(--primary); outline-offset: -2px;
+  background: var(--menu-hover);
+}
 
 /* ============ 警示条 ============ */
 .banner {
@@ -511,6 +539,23 @@ body.is-reordering * { user-select: none !important; -webkit-user-drag: none; }
 .field-check { display: flex; align-items: center; gap: 7px; font-size: 13px; cursor: pointer; }
 
 .engine-fields { display: flex; flex-direction: column; }
+/* 字段级错误态：红框 + 就地文案 + 轻微高亮底，
+   让「哪个字段没填」在字段本身上就能看见，而不是只在弹窗最底部出现一条
+   用户根本滚动不到的汇总。 */
+.field.is-invalid > .field-label,
+.field.is-invalid > .field-label em { color: var(--danger); }
+.field.is-invalid .input,
+.field.is-invalid .select { border-color: var(--danger); }
+.field.is-invalid .input:focus,
+.field.is-invalid .select:focus {
+  /* 聚焦时保留主色描边：用户正在填这个字段，红框会干扰输入，
+     但错误文案仍在，不会让他以为已经填对了 */
+  border-color: var(--primary);
+}
+.field-error {
+  margin: 4px 0 0; font-size: 12px; color: var(--danger);
+}
+
 .form-error {
   background: var(--danger-weak); color: var(--danger);
   padding: 8px 11px; border-radius: var(--radius-sm); font-size: 12px; margin-top: 4px;
@@ -589,6 +634,7 @@ body.is-reordering * { user-select: none !important; -webkit-user-drag: none; }
   width: 7px; height: 7px; border-radius: 50%;
   background: var(--text-3); flex: 0 0 auto;
 }
+/* 未探测时不加 ok/warn/err 类，直接用 .status-dot 的基础色（中性灰）。 */
 .status-dot.ok { background: var(--ok); }
 .status-dot.warn { background: var(--warn); }
 .status-dot.err { background: var(--danger); }
@@ -706,11 +752,21 @@ body.is-reordering * { user-select: none !important; -webkit-user-drag: none; }
 }
 .kind-item {
   display: flex; align-items: center; gap: 8px;
-  padding: 7px 8px; border-radius: 5px; cursor: pointer;
-  font-size: 13px;
+  padding: 7px 8px; border-radius: 5px;
+  cursor: default; font-size: 13px;
+  transition: background-color .12s ease, color .12s ease;
 }
-.kind-item:hover { background: var(--panel-2); }
-.kind-item.is-active { background: var(--primary-weak); }
+/* 与 .menu-item 共用同一对语义变量，保证「所有下拉悬停背景色统一」。
+   原来写的是 --panel-2（深色下与 --panel 仅差 7/255 亮度），
+   鼠标扫过去看不出变化，用户反馈「下拉框完全没反应」。
+   这里不写 :focus-visible —— 选项是 <li> 且无 tabindex，根本聚焦不到，
+   写了就是永远不会命中的死规则。 */
+.kind-item:hover { background: var(--menu-hover); }
+.kind-item:active { background: var(--menu-press); }
+/* 当前选中项用主色弱底，与「鼠标悬停」区分开；
+   悬停到已选中项时仍要给反馈，所以再压一层更实的底色 */
+.kind-item.is-active { background: var(--primary-weak); font-weight: 600; }
+.kind-item.is-active:hover { background: var(--menu-press); }
 /* 名称已有硬上限（见 backend/main.go 的 maxEngineNameUnits），正常情况下必然放得下；
    这里的 nowrap + 省略号只是【最后一道保险】：宿主把 UI 字体调大时仍可能不够宽，
    那时宁可截断也绝不换行 —— 换行会把整排选项的行高撑开，比截断难看得多。 */

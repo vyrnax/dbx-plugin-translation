@@ -313,6 +313,107 @@ else:
     print("OK：首帧主题跟随（:root 消费宿主 token、applyTheme 不钉死 light、"
           "readThemeObject 走 bridge()）。")
 
+# ---------- ⑧ 下拉/菜单悬停高亮统一 ----------
+# 历史事故（用户反馈）：「任何下拉框鼠标扫过选项都应该有高亮，现在完全没反应」。
+# 根因：菜单项 :hover 用了 --panel-2（次级面板底色），深色主题下与 --panel
+# 只差 7/255 亮度，肉眼分辨不出；浅色下同样很弱。
+# 现在统一由 --menu-hover / --menu-press 两个专用语义变量驱动
+# （由前景色按 9%/16% 混入面板色派生，深浅两个主题都有足够对比度）。
+#
+# 闸门按【选择器语义】扫而不是只认两个类名 ——
+# 要防的是「以后新增一个下拉框又写回 --panel-2 / 又用小手光标」。
+menu_bad = []
+css_rules = re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+# 先去掉注释，避免注释里提到的类名被当成规则
+css_nocomment = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+menu_sel = re.compile(r"(menu-item|kind-item|menu-opt|dropdown-item)", re.I)
+MENU_KEYS = ("--menu-hover", "--menu-press")
+for sel, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css_nocomment):
+    s = sel.strip()
+    if not menu_sel.search(s):
+        continue
+    # 光标：菜单项按原生惯例是【箭头】，不是小手。
+    # 必须扫基础规则（cursor 写在 .kind-item / .menu-item 本体上，
+    # 不在 :hover 里）—— 只扫 :hover 会漏掉「把基础规则改回 pointer」这种回归。
+    if ":hover" not in s and ":active" not in s and ":focus" not in s:
+        if re.search(r"cursor\s*:\s*pointer", body):
+            menu_bad.append(
+                "%s 用了 cursor:pointer —— 菜单/下拉项按原生惯例应为箭头 default" % s)
+    if ":hover" in s:
+        if "--panel-2" in body or "--panel-3" in body:
+            menu_bad.append(
+                "%s 的 :hover 用了 --panel-2/-3（与 --panel 亮度差仅 7/255，"
+                "深色下看不出高亮）—— 应改用 var(--menu-hover)" % s)
+        # 接受 --menu-hover 或 --menu-press：
+        # 已选中项被悬停时【有意】用更实的 press 底色，
+        # 否则与 is-active 的主色弱底区分不出鼠标在哪一项。
+        if "--menu-hover" not in body and "--menu-press" not in body:
+            menu_bad.append(
+                "%s 的 :hover 没用 var(--menu-hover/--menu-press)，高亮色不统一" % s)
+
+# 语义变量必须定义齐（浅色 :root + 深色块两处兜底）
+for k in MENU_KEYS:
+    if css.count(k + ":") < 2:
+        menu_bad.append("styles.css 里 %s 定义不足（应至少有浅色/深色两处兜底）" % k)
+# 派生定义必须存在：只靠两处硬编码兜底，宿主换任意调色板时高亮就不跟手了
+if not re.search(r"--menu-hover\s*:\s*color-mix\(", css):
+    menu_bad.append(
+        "--menu-hover 缺少 color-mix 派生定义 —— 高亮不会跟随宿主调色板")
+if "@supports (color: color-mix" not in css:
+    menu_bad.append("styles.css 缺少 color-mix 的 @supports 块")
+
+if menu_bad:
+    for msg in menu_bad:
+        print("!! 下拉高亮统一：%s" % msg)
+    fails.append("menu")
+else:
+    print("OK：下拉/菜单悬停高亮统一（--menu-hover/--menu-press，光标为箭头）。")
+
+# ---------- ⑨ 必填校验不得重复提示 ----------
+# 历史事故（用户反馈）：字段上已经就地标红并写了「『xxx』为必填项」，
+# 底部又汇总了一遍「还有 N 个必填项未填写，已在下方标红」——
+# 既是重复提示，方位词还是反的（汇总条在最底部，字段在它【上面】）。
+# 现在校验反馈只存在于字段本身，底部条只留给侧车真实错误与兜底情况。
+valid_bad = []
+eng_code = strip_js(engines)
+rv = re.search(r"function reportValidation\s*\([^)]*\)\s*\{(.*?)\n  \}", eng_code, re.S)
+if not rv:
+    valid_bad.append("engines.js 找不到 reportValidation 函数")
+else:
+    body = rv.group(1)
+    # 「有具体字段」的分支：从 if (v && v.wrap) 到下一个顶层 else 之前
+    branch = re.search(r"if\s*\(v && v\.wrap\)\s*\{(.*?)(?:\n    \}|\n  \})", body, re.S)
+    if not branch:
+        valid_bad.append("reportValidation 里找不到 v.wrap 分支（结构变了，需人工确认）")
+    elif "showFormError" in branch.group(1):
+        valid_bad.append(
+            "reportValidation 的字段分支又写了 showFormError —— "
+            "字段已就地提示，底部再汇总属重复提示（且方位词容易写反）")
+
+# 方位事实：汇总条必须排在字段容器之后（即视觉上在【下面】）
+pos_fields = html_live.find('id="engine-fields"')
+pos_err = html_live.find('id="engine-form-error"')
+if pos_fields < 0 or pos_err < 0:
+    valid_bad.append("index.html 找不到 #engine-fields 或 #engine-form-error")
+elif pos_fields > pos_err:
+    valid_bad.append(
+        "#engine-form-error 现在排在 #engine-fields 【之前】（DOM 顺序变了）——"
+        "任何校验文案里的「上方/下方」都需要重新核对，别沿用旧描述")
+
+# 校验相关文案不得出现方向词（这类词一旦写进提示就极易与真实布局不符）
+for key in ("fieldRequired", "engineNameRequired"):
+    for tag in ("zh-CN", "en"):
+        m = re.search(r'%s\s*:\s*"([^"]*)"' % key, i18n_raw)
+        if m and re.search(r"上方|下方|上面|下面|above|below", m.group(1), re.I):
+            valid_bad.append("i18n 键 %s(%s) 含方位词，容易与实际布局不符: %s" % (key, tag, m.group(1)))
+
+if valid_bad:
+    for msg in valid_bad:
+        print("!! 校验提示唯一性：%s" % msg)
+    fails.append("validation")
+else:
+    print("OK：必填校验只就地提示，底部不再重复汇总（且方位事实已钉住）。")
+
 # ---------- 汇总 ----------
 print()
 if fails or dupes_all or missing or i18n_bad:

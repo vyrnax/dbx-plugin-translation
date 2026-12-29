@@ -17,7 +17,7 @@
   "source": "https://github.com/vyrnax/dbx-plugin-translation",
   "homepage": "https://github.com/vyrnax/dbx-plugin-translation",
   "license": "Apache-2.0",
-  "releaseNotes": "0.2.6：\n1、修复升级DBX后数据无法保存\n2、修复首次打开先白屏再变深色\n3、修复首次打开闪一下英文\n4、首帧即跟随宿主配色与圆角\n5、提示条底色深浅主题自动协调\n6、已有引擎与历史不会丢失",
+  "releaseNotes": "0.2.7：\n1、修复首次进入闪现「侧车不可用」误报\n2、必填项未填时就地标红并自动定位\n3、一次标出全部缺失项，不再逐个挤牙膏\n4、测试连接也先做本地校验，不再空跑一趟\n5、下拉框悬停高亮统一，深浅主题都清晰可见\n6、菜单光标改为原生惯例的箭头",
   "localizations": {
     "en": {
       "name": "Translation",

@@ -1138,7 +1138,13 @@
     var dot = $("status-dot");
     var text = $("status-text");
 
-    if (!st.sidecarAvailable) {
+    // null = 还没跟侧车说上话：中性灰点 + 「初始化中…」，不报红也不弹横幅。
+    // 原来这里用 !sidecarAvailable 判「坏了」，而初始值 false 兼表「还没问过」，
+    // 于是首屏必然闪一次红色误报，等 ping 回来才恢复。
+    if (st.sidecarAvailable === null) {
+      if (dot) { dot.className = "status-dot"; }
+      if (text) { text.textContent = t("statusInit"); }
+    } else if (st.sidecarAvailable === false) {
       if (dot) { dot.className = "status-dot err"; }
       if (text) { text.textContent = st.sidecarError || t("statusNoSidecar"); }
     } else if (!st.dbOk) {
@@ -1150,9 +1156,11 @@
     }
     txt("status-version", "v" + (st.sidecarVersion || S.VERSION));
 
-    // 未持久化警示条：数据只在内存里，刷新即丢。必须醒目告知。
-    show("banner-not-persistent", !st.persistent);
-    if (!st.persistent) {
+    // 未持久化警示条：数据只在内存里，刷新即丢，必须醒目告知。
+    // 用 === false 而不是 !persistent：只有【确认】没落盘才弹，
+    // 还没探测（null）时不弹 —— 这就是消除首屏那一闪的全部改动。
+    show("banner-not-persistent", st.persistent === false);
+    if (st.persistent === false) {
       txt("banner-not-persistent-text",
         st.sidecarAvailable ? t("statusNoDb") : (st.sidecarError || t("statusNoSidecar")));
     }

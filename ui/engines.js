@@ -799,6 +799,23 @@
     input.addEventListener && input.addEventListener("change", applyVisibility);
     input.addEventListener && input.addEventListener("input", applyVisibility);
 
+    // 用户一改这个字段就清掉它的红框与就地文案。
+    //
+    // 为什么必须做：不改的话，用户把「AccessKey ID」填好后，
+    // 那个字段仍然红着、下面还挂着「为必填项」，
+    // 比不提示更误导 —— 他会以为自己的输入没被接受。
+    // 只清当前字段，别的字段该红还红（它们确实还没填）。
+    if (input.addEventListener) {
+      var clearOne = function () {
+        if (!wrap.classList.contains("is-invalid")) { return; }
+        wrap.classList.remove("is-invalid");
+        var line = wrap.querySelector(".field-error");
+        if (line && line.parentNode) { line.parentNode.removeChild(line); }
+      };
+      input.addEventListener("input", clearOne);
+      input.addEventListener("change", clearOne);
+    }
+
     return wrap;
   }
 
@@ -922,6 +939,52 @@
   function clearFormError() {
     var el = $("engine-form-error");
     if (el) { el.textContent = ""; el.hidden = true; el.className = "form-error"; }
+    clearFieldErrors();
+  }
+
+  // clearFieldErrors 移除所有字段的就地错误标记。
+  //
+  // 为什么单独抽出来：用户改好一个字段后，那个红框必须立刻消失，
+  // 否则界面一直显示着已经不再成立的错误，比不提示更误导。
+  function clearFieldErrors() {
+    var bad = document.querySelectorAll(".field.is-invalid");
+    for (var i = 0; i < bad.length; i++) {
+      bad[i].classList.remove("is-invalid");
+      var msg = bad[i].querySelector(".field-error");
+      if (msg && msg.parentNode) { msg.parentNode.removeChild(msg); }
+    }
+  }
+
+  // flagField 在【字段本身】上标红并滚动过去。
+  //
+  // 这是本次修复的关键：提示必须出现在用户能看到的地方。
+  // 弹窗的 .modal-body 是独立滚动容器，写在最底部的错误在字段靠上时
+  // 根本不在视口内 —— 用户因此以为「点了没反应/卡住了」。
+  function flagField(wrap, input, msg) {
+    if (!wrap) { return; }
+    wrap.classList.add("is-invalid");
+    // 就地错误文案插在输入控件之后、说明文字之前；先清掉旧的避免叠加
+    var old = wrap.querySelector(".field-error");
+    if (old && old.parentNode) { old.parentNode.removeChild(old); }
+    var line = h("p", { class: "field-error", text: msg });
+    if (input && input.parentNode === wrap) {
+      wrap.insertBefore(line, input.nextSibling);
+    } else {
+      wrap.appendChild(line);
+    }
+    // block:nearest —— 字段已经在视口内就【不动】，只在真看不见时才滚。
+    // 用 center 会把本来好好的界面硬拉到中间，反而更晃眼。
+    //
+    // 【不用 behavior:"smooth"】：实测 smooth 是异步动画，
+    // 还会与紧随其后的 focus 竞争滚动目标，结果只滚了一半（22px），
+    // 字段仍在视口外 —— 那正是用户抱怨的「看不到提示」。
+    // 定位准确比动画好看重要，这里用瞬时滚动。
+    try { wrap.scrollIntoView({ block: "nearest" }); }
+    catch (e) { try { wrap.scrollIntoView(); } catch (e2) { /* 忽略 */ } }
+    if (input && typeof input.focus === "function") {
+      try { input.focus({ preventScroll: true }); }
+      catch (e) { try { input.focus(); } catch (e2) { /* 忽略 */ } }
+    }
   }
 
   function showFormError(msg, isWarn) {
@@ -932,23 +995,55 @@
     el.hidden = false;
   }
 
-  // validateForm 做前端侧的必填校验。
+  // flagFieldQuiet 只标红 + 就地文案，【不滚动也不聚焦】。
+  // 批量标多个字段时只有第一个该把视口抢过去，
+  // 否则连续 scrollIntoView 会让画面来回跳。
+  function flagFieldQuiet(wrap, msg) {
+    if (!wrap) { return; }
+    wrap.classList.add("is-invalid");
+    var old = wrap.querySelector(".field-error");
+    if (old && old.parentNode) { old.parentNode.removeChild(old); }
+    var line = h("p", { class: "field-error", text: msg });
+    var input = wrap.querySelector(".input, .select");
+    if (input && input.parentNode === wrap) {
+      wrap.insertBefore(line, input.nextSibling);
+    } else {
+      wrap.appendChild(line);
+    }
+  }
+
+  // validateForm 做前端侧的必填校验，返回【第一个不合法字段】的定位信息。
+  //
+  // 返回 null 表示通过；否则返回 { msg, wrap, input }，
+  // 调用方交给 flagField 就地标红 + 滚动 + 聚焦。
+  // 之所以要带回 DOM 节点而不只是文案：用户反馈「提示在最底下，
+  // 不往下翻根本看不到，以为点了没反应」——提示必须落在出错的字段上。
   //
   // 侧车也会校验，但前端先拦一道能给出更精准的提示
-  // （能指出是哪个字段的 label，而不只是字段 key）。
+  // （能指出是哪个字段的 label，而不只是字段 key），
+  // 而且省掉一个「发过去再等错误回来」的来回。
   function validateForm() {
     var k = state.kindMap[state.editingKind];
-    if (!k) { return t("unknownError"); }
+    if (!k) { return { msg: t("unknownError"), wrap: null, input: null }; }
 
     // 名称校验先于字段校验：名称是用户区分同类多实例的唯一手段，
     // 缺了它列表里会出现两行一模一样的「阿里云翻译」，无法分辨。
     // 但允许留空 —— 留空时用默认名兜底（见 buildPayload），不算错误。
+    var nameInput = $("engine-name");
     var nameVal = val("engine-name").trim();
     if (nameVal === "" && defaultNameFor(state.editingKind) === "") {
-      return t("engineNameRequired");
+      var nameWrap = nameInput && nameInput.closest ? nameInput.closest(".field") : null;
+      // 与字段分支保持同一形状（都带 all），调用方只认一种结构
+      return {
+        msg: t("engineNameRequired"),
+        wrap: nameWrap,
+        input: nameInput,
+        all: [{ msg: t("engineNameRequired"), wrap: nameWrap, input: nameInput }]
+      };
     }
 
     var values = collectValues();
+    var missing = [];
 
     for (var i = 0; i < k.fields.length; i++) {
       var f = k.fields[i];
@@ -966,10 +1061,45 @@
         continue;
       }
       if (empty) {
-        return t("fieldRequired", { label: label(f, "label", "labelEn") || f.key });
+        missing.push({
+          msg: t("fieldRequired", { label: label(f, "label", "labelEn") || f.key }),
+          wrap: wrap,
+          input: document.getElementById("ef-" + f.key)
+        });
       }
     }
-    return "";
+    if (!missing.length) { return null; }
+    // 一次报【全部】缺失项，而不是只报第一个：
+    // 端到端实测发现，只标第一个的话，用户填完那一个就以为完事了，
+    // 必须再点一次才知道还有第二个 —— 一次能说完的事不该拆成两轮。
+    // 第一个用于滚动与聚焦，其余只标红，视线自然会被带到最上面那个。
+    return { msg: missing[0].msg, wrap: missing[0].wrap, input: missing[0].input,
+             all: missing };
+  }
+
+  // reportValidation 统一处理校验失败：就地标红 + 滚动 + 聚焦。
+  // 保存与测试连接走同一条路径，两个按钮的反馈必须一致，
+  // 否则用户会遇到「保存会告诉我缺什么，测试连接只是转圈」的割裂体验。
+  function reportValidation(v) {
+    if (v && v.wrap) {
+      // 第一个缺失字段：标红 + 滚动 + 聚焦（视线自然落到这里）
+      flagField(v.wrap, v.input, v.msg);
+      // 其余缺失项一起标红，但不抢滚动 —— 否则画面来回跳。
+      //
+      // 【不再往底部写汇总】：每个字段自己就写着「『xxx』为必填项」，
+      // 再汇总一遍是重复；而且汇总条在最底部、字段在它上面，
+      // 上一版写的「已在下方标红」方向是反的，用户照着往下找什么也找不到。
+      if (v.all && v.all.length > 1) {
+        for (var i = 1; i < v.all.length; i++) {
+          flagFieldQuiet(v.all[i].wrap, v.all[i].msg);
+        }
+      }
+      return true;
+    }
+    // 拿不到具体字段（例如 schema 没加载出来）时，仍要有个兜底提示，
+    // 否则用户点了完全没反馈，又回到「以为卡住了」。
+    showFormError((v && v.msg) || t("unknownError"));
+    return true;
   }
 
   // buildPayload 组装 engines/save 的请求体。
@@ -1024,7 +1154,7 @@
     if (state.editingBuiltin) { closeEditor(); return; }
     clearFormError();
     var verr = validateForm();
-    if (verr) { showFormError(verr); return; }
+    if (verr) { reportValidation(verr); return; }
 
     var payload = buildPayload();
     var btn = $("btn-engine-save");
@@ -1063,7 +1193,14 @@
       // 编辑已有引擎且没改密钥 → 用 id 测试（侧车自己解密）
       payload = { id: state.editing.id };
     } else {
-      // 新建，或改了密钥 → 把表单当前值发过去
+      // 新建，或改了密钥 → 把表单当前值发过去。
+      //
+      // 【必须先过前端校验】：原来这里直接把空配置发给侧车，
+      // 用户什么都没填就点「测试连接」，要等一个来回才拿到
+      // 「AccessKey Secret 不能为空」，而且只显示在弹窗最底部 ——
+      // 字段在上方时根本看不见，表现就是「点了没反应」。
+      var verr = validateForm();
+      if (verr) { reportValidation(verr); return; }
       var k = state.kindMap[state.editingKind];
       var values = collectValues();
       var config = {}, secrets = {};
@@ -1116,6 +1253,20 @@
     click("btn-engine-cancel", closeEditor);
     click("btn-engine-save", actSave);
     click("btn-engine-test", actTest);
+
+    // 名称框也走「改好即消红」（动态字段的同理在 renderField 里挂）
+    var nameEl = $("engine-name");
+    if (nameEl && nameEl.addEventListener) {
+      var clearName = function () {
+        var w = nameEl.closest ? nameEl.closest(".field") : null;
+        if (!w || !w.classList.contains("is-invalid")) { return; }
+        w.classList.remove("is-invalid");
+        var line = w.querySelector(".field-error");
+        if (line && line.parentNode) { line.parentNode.removeChild(line); }
+      };
+      nameEl.addEventListener("input", clearName);
+      nameEl.addEventListener("change", clearName);
+    }
     click("btn-engine-delete", function () {
       if (state.editing) { actDelete(state.editing); closeEditor(); }
     });
